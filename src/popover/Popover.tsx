@@ -81,6 +81,7 @@ export default function Popover() {
         requestAnimationFrame(() => requestAnimationFrame(() => setOpen(true)));
       }),
       listen("popover-close", () => setOpen(false)),
+      listen("popover-refresh", () => refresh()),
       listen<string>("update-app-progress", (e) => setUpdate(e.payload)),
     ];
     const onKey = (e: KeyboardEvent) => {

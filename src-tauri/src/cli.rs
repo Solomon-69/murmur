@@ -39,6 +39,11 @@ pub struct CliArgs {
     #[arg(long)]
     pub hide_menu_panel: bool,
 
+    /// Flip "Show in Dock" as the dropdown's switch does, for silent tests
+    /// (sent to running instance)
+    #[arg(long)]
+    pub toggle_dock: bool,
+
     /// Cancel the current operation (sent to running instance)
     #[arg(long)]
     pub cancel: bool,

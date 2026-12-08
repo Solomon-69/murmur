@@ -1075,6 +1075,10 @@ pub fn run(cli_args: CliArgs) {
                 tray_popover::open(app, false);
             } else if args.iter().any(|a| a == "--hide-menu-panel") {
                 tray_popover::hide(app);
+            } else if args.iter().any(|a| a == "--toggle-dock") {
+                // Test hook: flips "Show in Dock" exactly as the dropdown's switch does.
+                let on = !get_settings(app).show_in_dock;
+                let _ = shortcut::change_show_in_dock_setting(app.clone(), on);
             } else if args.iter().any(|a| a == "--preview-prompt-chip") {
                 crate::prompt_chip::preview(app);
             } else if args.iter().any(|a| a == "--cancel") {

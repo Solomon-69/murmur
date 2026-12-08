@@ -1605,6 +1605,8 @@ pub fn change_show_in_dock_setting(app: AppHandle, enabled: bool) -> Result<(), 
         let _ = app.run_on_main_thread(move || {
             crate::apply_dock_policy(&handle);
             crate::tray_popover::keep_open_after_policy_change(&handle);
+            // The dropdown shows the saved value (also when it changed in Settings).
+            let _ = handle.emit_to(crate::tray_popover::POPOVER_LABEL, "popover-refresh", ());
         });
     });
 
