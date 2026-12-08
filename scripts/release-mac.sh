@@ -12,15 +12,15 @@ gh run download "$RUN_ID" -R Solomon-69/murmur -n murmur-aarch64-apple-darwin -D
 ZIP=$(find dl -name 'murmur-macos-arm64.zip' | head -1)
 ditto -x -k "$ZIP" x; APP="x/murmur.app"
 xattr -cr "$APP"
-codesign --force --deep --options runtime --timestamp --entitlements "$ENT" --sign "$ID" "$APP"
+codesign --force --deep --options runtime "--timestamp${TSA_URL:+=${TSA_URL}}" --entitlements "$ENT" --sign "$ID" "$APP"
 codesign --verify --deep --strict "$APP"
 ditto -c -k --keepParent "$APP" sub.zip
 xcrun notarytool submit sub.zip --keychain-profile notary --wait
 xcrun stapler staple "$APP"
 ditto -c -k --keepParent "$APP" murmur-mac.zip
 # Pretty install window (shared Mac-Apps tool), signed, notarized, stapled.
-python3 "$HOME/Code/Mac-Apps/tools/dmg/make_dmg.py" --app "$APP" --name murmur --style murmur --color "#4a4a50" --out murmur.dmg >/dev/null
-codesign --force --timestamp --sign "$ID" murmur.dmg
+"${DMG_PY:-python3}" "$HOME/Code/Mac-Apps/tools/dmg/make_dmg.py" --app "$APP" --name murmur --style murmur --color "#4a4a50" --out murmur.dmg >/dev/null
+codesign --force "--timestamp${TSA_URL:+=${TSA_URL}}" --sign "$ID" murmur.dmg
 xcrun notarytool submit murmur.dmg --keychain-profile notary --wait
 xcrun stapler staple murmur.dmg
 # Update feed for the in-app "Check for updates" button: signed app bundle + latest.json.
