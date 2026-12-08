@@ -44,6 +44,11 @@ pub struct CliArgs {
     #[arg(long)]
     pub toggle_dock: bool,
 
+    /// Open the menu bar dropdown and press its "Update App" row, for silent
+    /// screenshots of the update states (sent to running instance)
+    #[arg(long)]
+    pub menu_panel_update: bool,
+
     /// Cancel the current operation (sent to running instance)
     #[arg(long)]
     pub cancel: bool,

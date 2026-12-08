@@ -1,0 +1,50 @@
+# Signs a release's murmur.app.tar.gz with the in-app updater key and uploads
+# murmur.app.tar.gz.sig to the same release (draft or published).
+#
+# Why this exists: the updater's private key lives only in the repo secret
+# TAURI_SIGNING_PRIVATE_KEY (public half: plugins.updater.pubkey in
+# src-tauri/tauri.conf.json, key id 7CD997B9B6C0E5A5). scripts/release-mac.sh
+# re-signs and notarizes the app after CI, so the final tarball must be signed
+# again; it calls this workflow instead of a local key file. A local key with a
+# different id made 0.12.10 and 0.12.12 fail with "The signature was created
+# with a different key than the one provided".
+name: sign update
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag holding murmur.app.tar.gz (e.g. v0.12.13)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download the tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p murmur.app.tar.gz -D out
+      - name: Sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo "::error::TAURI_SIGNING_PRIVATE_KEY secret missing"; exit 1; }
+          npx -y @tauri-apps/cli@2.11.0 signer sign -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" out/murmur.app.tar.gz >/dev/null
+      - name: Verify against the key built into the app
+        run: |
+          sudo apt-get install -y -qq minisign >/dev/null
+          PUB=$(node -p "require('./src-tauri/tauri.conf.json').plugins.updater.pubkey" | base64 -d | sed -n 2p)
+          base64 -d out/murmur.app.tar.gz.sig > out/check.minisig
+          minisign -Vm out/murmur.app.tar.gz -P "$PUB" -x out/check.minisig
+      - name: Upload the signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" -R "$GITHUB_REPOSITORY" out/murmur.app.tar.gz.sig --clobber

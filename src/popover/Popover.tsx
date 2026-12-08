@@ -19,6 +19,9 @@ const L = {
   dock: "Show in Dock",
   copy: "Copy last transcript",
   update: "Update App",
+  checking: "Checking...",
+  upToDate: "Up to date",
+  checkAgain: "Click to check again",
   settings: "Settings...",
   quit: "Quit murmur",
 };
@@ -57,6 +60,11 @@ export default function Popover() {
   const [open, setOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const [update, setUpdate] = useState<string>("");
+  // "Up to date" turns the Update App row into the green tick button (same
+  // look as the one in Settings) for 8 seconds; clicking it checks again.
+  const [upToDate, setUpToDate] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const upToDateTimer = useRef<number>();
 
   // While a Dock change is being saved, the switch keeps the side it was
   // flipped to: a refresh never moves it back.
@@ -83,6 +91,7 @@ export default function Popover() {
       listen("popover-close", () => setOpen(false)),
       listen("popover-refresh", () => refresh()),
       listen<string>("update-app-progress", (e) => setUpdate(e.payload)),
+      listen("popover-check-update", () => updateRef.current()),
     ];
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") run("cancel");
@@ -108,14 +117,31 @@ export default function Popover() {
   };
 
   const updateApp = async () => {
-    setUpdate("Checking for updates...");
+    if (checking) return;
+    window.clearTimeout(upToDateTimer.current);
+    setUpToDate(false);
+    setChecking(true);
+    setUpdate("");
+    const started = Date.now();
     try {
       const r = await invoke<string>("update_app");
-      setUpdate(r === "latest" ? "You have the latest version" : r);
+      // A fast answer still reads as a real check.
+      const spent = Date.now() - started;
+      if (spent < 600) await new Promise((ok) => setTimeout(ok, 600 - spent));
+      if (r === "latest") {
+        setUpToDate(true);
+        upToDateTimer.current = window.setTimeout(() => setUpToDate(false), 8000);
+      } else {
+        setUpdate(r);
+      }
     } catch (e) {
       setUpdate(`Update failed: ${String(e)}`);
+    } finally {
+      setChecking(false);
     }
   };
+  const updateRef = useRef(updateApp);
+  updateRef.current = updateApp;
 
   // The window takes the panel's real height, so the glass fits exactly.
   useEffect(() => {
@@ -166,9 +192,37 @@ export default function Popover() {
           <span>{L.copy}</span>
         </button>
         {state?.update_checks_enabled !== false && (
-          <button type="button" className="pv-row" onClick={updateApp}>
-            <span>{L.update}</span>
-          </button>
+          <div className="pv-update-row">
+            {upToDate ? (
+              <button
+                type="button"
+                className="pv-ok"
+                title={L.checkAgain}
+                onClick={updateApp}
+              >
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M5 12.5l4.5 4.5L19 7.5"
+                    stroke="currentColor"
+                    strokeWidth="3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <span>{L.upToDate}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="pv-row"
+                aria-busy={checking}
+                onClick={updateApp}
+              >
+                <span>{L.update}</span>
+                {checking && <span className="pv-spin" aria-label={L.checking} />}
+              </button>
+            )}
+          </div>
         )}
         {update && <div className="pv-note">{update}</div>}
         <button

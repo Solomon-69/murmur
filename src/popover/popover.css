@@ -159,9 +159,77 @@ body {
 .pv-switch.on .pv-knob {
   transform: translateX(14px);
 }
+/* "Up to date": the Update App row becomes the green tick button, same look
+   as the one in Settings (#33c76b fill, white text, tick, spring pop). */
+.pv-update-row {
+  min-height: 30px;
+}
+.pv-ok {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: #33c76b;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: default;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  animation: pv-okpop 450ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition:
+    background 120ms ease,
+    transform 120ms ease;
+}
+.pv-ok svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.pv-ok:hover {
+  background: #2fb862;
+}
+.pv-ok:active {
+  transform: scale(0.97);
+}
+.pv-ok:focus,
+.pv-ok:focus-visible {
+  outline: none;
+}
+@keyframes pv-okpop {
+  from {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.pv-spin {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--pv-line);
+  border-top-color: var(--pv-muted);
+  animation: pv-rot 0.8s linear infinite;
+}
+@keyframes pv-rot {
+  to {
+    transform: rotate(360deg);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .pv-knob,
   .pv-stage {
     transition: none;
+  }
+  .pv-ok,
+  .pv-spin {
+    animation: none;
   }
 }

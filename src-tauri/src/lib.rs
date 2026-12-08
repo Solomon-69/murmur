@@ -1075,6 +1075,11 @@ pub fn run(cli_args: CliArgs) {
                 tray_popover::open(app, false);
             } else if args.iter().any(|a| a == "--hide-menu-panel") {
                 tray_popover::hide(app);
+            } else if args.iter().any(|a| a == "--menu-panel-update") {
+                // Test hook: opens the dropdown (keyboard untouched) and runs its
+                // "Update App" check, so the result row can be screenshotted.
+                tray_popover::open(app, false);
+                let _ = app.emit_to(tray_popover::POPOVER_LABEL, "popover-check-update", ());
             } else if args.iter().any(|a| a == "--toggle-dock") {
                 // Test hook: flips "Show in Dock" exactly as the dropdown's switch does.
                 let on = !get_settings(app).show_in_dock;
