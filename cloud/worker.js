@@ -5,8 +5,8 @@
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const MODEL = "openai/gpt-oss-20b";
 const APP_TOKEN = "murmur-app-v1";
-const MAX_BODY_BYTES = 24_000;
-const MAX_OUTPUT_TOKENS = 1500;
+const MAX_BODY_BYTES = 64_000; // about 40 minutes of speech
+const MAX_OUTPUT_TOKENS = 3000; // room for a long prompt plus gpt-oss reasoning, inside Groq free per-minute limits
 // Per address, per minute, per server copy. Best effort; stops runaway loops.
 const PER_MINUTE = 20;
 const hits = new Map();

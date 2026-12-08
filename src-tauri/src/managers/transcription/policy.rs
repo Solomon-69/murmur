@@ -46,12 +46,15 @@ pub enum BatchDecode {
     Whole,
 }
 
-/// Streaming wins: a streaming model handles long audio itself. Otherwise
-/// long audio is chunked unless the model keeps its accuracy on it.
+/// Streaming wins: a streaming model handles long audio itself. Otherwise,
+/// with long-form chunking on, the recording is cut at pauses and decoded
+/// while the person is still talking, also for long-form models (Parakeet):
+/// a 9 minute dictation then has only its last chunk left when it stops,
+/// instead of 45 s or more of decoding after the key is released.
 pub fn live_decode(model: ModelTraits, long_form_chunking: bool) -> LiveDecode {
     if model.streaming {
         LiveDecode::Stream
-    } else if long_form_chunking && !model.long_form {
+    } else if long_form_chunking {
         LiveDecode::Chunked
     } else {
         LiveDecode::None
@@ -65,5 +68,32 @@ pub fn batch_decode(model: ModelTraits, long_form_chunking: bool) -> BatchDecode
         BatchDecode::Chunked
     } else {
         BatchDecode::Whole
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PARAKEET: ModelTraits = ModelTraits {
+        streaming: false,
+        long_form: true,
+    };
+
+    #[test]
+    fn long_form_models_decode_while_recording() {
+        assert_eq!(live_decode(PARAKEET, true), LiveDecode::Chunked);
+        assert_eq!(live_decode(PARAKEET, false), LiveDecode::None);
+        // A clip given in one piece still runs whole on a long-form model.
+        assert_eq!(batch_decode(PARAKEET, true), BatchDecode::Whole);
+    }
+
+    #[test]
+    fn streaming_models_stream() {
+        let m = ModelTraits {
+            streaming: true,
+            long_form: false,
+        };
+        assert_eq!(live_decode(m, true), LiveDecode::Stream);
     }
 }

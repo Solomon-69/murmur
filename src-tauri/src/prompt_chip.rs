@@ -231,6 +231,7 @@ pub fn resolve(app: &AppHandle, text: String) -> String {
     };
     // "Prompting" stays on the bar for the whole rewrite and always clears.
     let _ = app.emit_to("recording_overlay", "prompt-chip-working", kind);
+    crate::overlay::mark_session_activity();
     let working = WorkingGuard::new(app);
     // No app-style rewrite first: the prompt or clean-up replaces it, and a
     // second model call would double the wait.
@@ -238,7 +239,7 @@ pub fn resolve(app: &AppHandle, text: String) -> String {
         Ok(make_prompt_fast(&s, &text))
     } else {
         let system = CLEANUP_INSTRUCTION;
-        rewrite_via_api(&s, system, &text, API_PROMPT_TIMEOUT_MS)
+        rewrite_via_api(&s, system, &text, api_timeout_ms(word_count(&text)))
             .and_then(Result::ok)
             .filter(|o| !o.trim().is_empty())
             .map(Ok)
@@ -268,6 +269,16 @@ pub fn resolve(app: &AppHandle, text: String) -> String {
 
 /// How long the online AI service gets before the on-device model takes over.
 pub const API_PROMPT_TIMEOUT_MS: u64 = 12_000;
+/// Longest the online AI gets for a very long dictation.
+pub const API_PROMPT_MAX_TIMEOUT_MS: u64 = 40_000;
+/// Pause before the one retry of a failed online call.
+const API_RETRY_PAUSE_MS: u64 = 600;
+
+/// Online AI timeout for a dictation of `words` words: 12 s, plus 10 ms a
+/// word, so a 10 minute dictation (about 1,500 words) gets 27 s.
+pub fn api_timeout_ms(words: usize) -> u64 {
+    (API_PROMPT_TIMEOUT_MS + words as u64 * 10).min(API_PROMPT_MAX_TIMEOUT_MS)
+}
 
 /// Prompt mode through the online AI (own service, else Murmur Cloud): one
 /// call, its answer repaired into the layout when it drifted. Only a missing
@@ -275,7 +286,16 @@ pub const API_PROMPT_TIMEOUT_MS: u64 = 12_000;
 pub fn make_prompt_fast(s: &settings::AppSettings, text: &str) -> String {
     use crate::prompt_format::{has_prompt_format, repair, tidy};
     let started = Instant::now();
-    match rewrite_via_api(s, PROMPT_REWRITE_INSTRUCTION, text, API_PROMPT_TIMEOUT_MS) {
+    let timeout = api_timeout_ms(word_count(text));
+    let mut answer = rewrite_via_api(s, PROMPT_REWRITE_INSTRUCTION, text, timeout);
+    // A quick failure (busy service, dropped connection) gets one more try
+    // while there is still time; a slow one goes straight to the fallback.
+    if matches!(answer, Some(Err(_))) && started.elapsed() < Duration::from_millis(timeout / 2) {
+        log::warn!("prompt rewrite: online AI failed fast; trying once more");
+        std::thread::sleep(Duration::from_millis(API_RETRY_PAUSE_MS));
+        answer = rewrite_via_api(s, PROMPT_REWRITE_INSTRUCTION, text, timeout);
+    }
+    match answer {
         Some(Ok(out)) if has_prompt_format(&out) => {
             log::info!("prompt rewrite: online AI ok in {:?}", started.elapsed());
             return tidy(&out);
@@ -351,6 +371,8 @@ pub(crate) fn rewrite_via_api(
     // Groq's gpt-oss and similar models think before answering; skip that.
     // (Murmur Cloud sets this itself.)
     let disable_reasoning = matches!(provider.id.as_str(), "custom" | "openrouter" | "groq");
+    // "[[plain]]" is a note for the on-device model only; never send it.
+    let system = system.trim_start_matches("[[plain]]");
     let (system, text) = (system.to_string(), text.to_string());
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -390,7 +412,7 @@ pub(crate) fn rewrite_via_api(
 pub fn make_prompt(text: &str) -> String {
     use crate::prompt_format::{fallback_prompt, has_prompt_format, repair, tidy};
     let started = Instant::now();
-    let timeout = prompt_timeout_ms();
+    let timeout = on_device_timeout_ms(prompt_timeout_ms(), word_count(text));
     let prompt = match rewrite_with_timeout(PROMPT_REWRITE_INSTRUCTION, text, timeout) {
         Ok(out) if has_prompt_format(&out) => tidy(&out),
         Ok(out) => {
@@ -430,6 +452,17 @@ pub const PROMPT_TIMEOUT_MS: u64 = 12_000;
 pub const PROMPT_COLD_TIMEOUT_MS: u64 = 22_000;
 /// "Clean up" on the chip.
 pub const CLEANUP_TIMEOUT_MS: u64 = 15_000;
+/// Longest the on-device model gets (it writes about 40 words a second).
+pub const ON_DEVICE_MAX_TIMEOUT_MS: u64 = 60_000;
+
+/// The on-device model writes the prompt word by word, so a long dictation
+/// needs longer: measured 35 s for about 1,300 words on an M2. `base` plus
+/// 25 ms a word, at most a minute.
+pub fn on_device_timeout_ms(base: u64, words: usize) -> u64 {
+    (base + words as u64 * 25)
+        .min(ON_DEVICE_MAX_TIMEOUT_MS)
+        .max(base)
+}
 
 fn ask(app: &AppHandle, text: &str) -> Choice {
     let (tx, rx) = mpsc::channel();
@@ -726,9 +759,26 @@ mod tests {
     }
 
     #[test]
+    fn long_dictations_get_more_time() {
+        assert_eq!(api_timeout_ms(0), API_PROMPT_TIMEOUT_MS);
+        assert_eq!(api_timeout_ms(1_500), 27_000);
+        assert_eq!(api_timeout_ms(50_000), API_PROMPT_MAX_TIMEOUT_MS);
+        assert_eq!(
+            on_device_timeout_ms(PROMPT_TIMEOUT_MS, 0),
+            PROMPT_TIMEOUT_MS
+        );
+        assert_eq!(on_device_timeout_ms(PROMPT_TIMEOUT_MS, 1_300), 44_500);
+        assert_eq!(
+            on_device_timeout_ms(PROMPT_COLD_TIMEOUT_MS, 9_000),
+            ON_DEVICE_MAX_TIMEOUT_MS
+        );
+    }
+
+    #[test]
     fn timeouts_fall_back_fast() {
         assert!(PROMPT_TIMEOUT_MS <= 12_000);
-        // RecordingOverlay.tsx clears "Prompting" after 27 s at the latest.
-        assert!(PROMPT_COLD_TIMEOUT_MS + 5_000 <= 27_000);
+        // RecordingOverlay.tsx clears "Prompting" after 105 s at the latest:
+        // the longest online call plus the longest on-device run must fit.
+        assert!(API_PROMPT_MAX_TIMEOUT_MS + ON_DEVICE_MAX_TIMEOUT_MS + 5_000 <= 105_000);
     }
 }

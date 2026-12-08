@@ -1,8 +1,10 @@
-//! macOS menu bar dropdown: a small popover-style panel that opens right under
-//! the menu bar icon on left click, right click and Option-click, instead of
-//! the plain native menu. On macOS 26+ it sits on a native Liquid Glass
-//! background (NSGlassEffectView); older macOS gets the popover material. It hides when it loses
-//! focus or when the icon is clicked again.
+//! macOS menu bar dropdown: a real NSPopover, like Ludus and the other menu bar
+//! apps. macOS draws the arrow right under the menu bar icon, the pill behind
+//! the icon and the spring-in/out animation; the icon gives a small bounce.
+//! The panel's content is the `tray_popover` web page, whose WKWebView is moved
+//! out of its hidden Tauri window into the popover. It opens on left click,
+//! right click and Option-click, and closes on a click elsewhere, a second click
+//! on the icon, or a dropdown action. Changing the Dock setting never closes it.
 
 use serde::Serialize;
 use specta::Type;
@@ -13,36 +15,23 @@ pub const POPOVER_LABEL: &str = "tray_popover";
 /// height through `tray_popover_resize`. Keep in sync with popover.css.
 pub const POPOVER_WIDTH: f64 = 288.0;
 pub const POPOVER_HEIGHT: f64 = 330.0;
-/// Corner radius of the glass panel, matching macOS 26 menus.
-const CORNER_RADIUS: f64 = 14.0;
-/// Gap between the bottom of the menu bar icon and the panel.
-const ICON_GAP: f64 = 1.0;
 
-/// Where the panel's top-left corner goes, in logical pixels, so the arrow sits
-/// centred right under the icon and the panel stays on screen.
-pub fn popover_origin(
-    icon_x: f64,
-    icon_y: f64,
-    icon_w: f64,
-    icon_h: f64,
-    screen_x: f64,
-    screen_w: f64,
-) -> (f64, f64) {
-    let centre = icon_x + icon_w / 2.0;
-    let min_x = screen_x + 8.0;
-    let max_x = (screen_x + screen_w - POPOVER_WIDTH - 8.0).max(min_x);
-    let x = (centre - POPOVER_WIDTH / 2.0).clamp(min_x, max_x);
-    (x, icon_y + icon_h + ICON_GAP)
+/// Icon bounce on open, same spring as Ludus (scale 1.12 back to 1).
+pub const BOUNCE_SCALE: f64 = 1.12;
+const BOUNCE_STIFFNESS: f64 = 320.0;
+const BOUNCE_DAMPING: f64 = 11.0;
+
+/// Height the page asked for, clamped to a sane range.
+pub fn clamp_height(height: f64) -> f64 {
+    height.clamp(120.0, 600.0).round()
 }
 
-/// Horizontal arrow position inside the panel (px from its left edge).
-pub fn arrow_offset(icon_x: f64, icon_w: f64, panel_x: f64) -> f64 {
-    (icon_x + icon_w / 2.0 - panel_x).clamp(18.0, POPOVER_WIDTH - 18.0)
-}
-
-fn ensure_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
-    if let Some(w) = app.get_webview_window(POPOVER_LABEL) {
-        return Some(w);
+/// Creates the (hidden) Tauri window that owns the dropdown page, and on macOS
+/// moves its web view into the popover. Called once at startup so the first
+/// click opens instantly.
+pub fn prepare(app: &AppHandle) {
+    if app.get_webview_window(POPOVER_LABEL).is_some() {
+        return;
     }
     let builder = tauri::WebviewWindowBuilder::new(
         app,
@@ -54,139 +43,390 @@ fn ensure_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     .resizable(false)
     .decorations(false)
     .transparent(true)
-    .shadow(true)
-    .always_on_top(true)
+    .shadow(false)
     .skip_taskbar(true)
     .visible(false)
-    .focused(true);
+    .focused(false);
     match builder.build() {
         Ok(w) => {
             #[cfg(target_os = "macos")]
-            apply_glass(&w);
-            let handle = w.clone();
-            w.on_window_event(move |event| {
-                if let tauri::WindowEvent::Focused(false) = event {
-                    let _ = handle.emit("popover-close", ());
-                    let _ = handle.hide();
-                }
-            });
-            Some(w)
+            mac::adopt(app, &w);
+            #[cfg(not(target_os = "macos"))]
+            let _ = w;
         }
-        Err(e) => {
-            log::error!("Failed to create the menu bar popover: {e}");
-            None
-        }
+        Err(e) => log::error!("Failed to create the menu bar popover: {e}"),
     }
 }
 
 /// Opens the panel under the icon, or closes it when it is already open.
-/// `rect` is the icon's position and size in physical pixels.
-pub fn toggle(app: &AppHandle, rect: tauri::Rect) {
-    let Some(window) = ensure_window(app) else {
-        return;
-    };
-    if window.is_visible().unwrap_or(false) {
-        let _ = window.emit("popover-close", ());
-        let _ = window.hide();
-        return;
-    }
-    let scale = window.scale_factor().unwrap_or(2.0);
-    let pos = rect.position.to_logical::<f64>(scale);
-    let size = rect.size.to_logical::<f64>(scale);
-    let (screen_x, screen_w) = app
-        .monitor_from_point(pos.x, pos.y)
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten())
-        .map(|m| {
-            let s = m.scale_factor();
-            (m.position().x as f64 / s, m.size().width as f64 / s)
-        })
-        .unwrap_or((0.0, 1440.0));
-    let (x, y) = popover_origin(pos.x, pos.y, size.width, size.height, screen_x, screen_w);
-    let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }));
-    let _ = window.emit("popover-open", arrow_offset(pos.x, size.width, x));
-    let _ = window.show();
-    let _ = window.set_focus();
-}
-
-/// Puts a native glass view behind the (transparent) web page, rounds it, and
-/// lets macOS draw the window shadow from that rounded shape, so there is no
-/// square shadow around the panel.
-#[cfg(target_os = "macos")]
-fn apply_glass(window: &tauri::WebviewWindow) {
-    use objc2::msg_send;
-    use objc2::runtime::{AnyClass, AnyObject};
-    use objc2_foundation::NSRect;
-
-    let Ok(ptr) = window.ns_window() else {
-        return;
-    };
-    // SAFETY: plain AppKit calls on the main-thread window Tauri just made.
-    unsafe {
-        let ns_window = ptr as *mut AnyObject;
-        let content: *mut AnyObject = msg_send![ns_window, contentView];
-        if content.is_null() {
-            return;
-        }
-        let bounds: NSRect = msg_send![content, bounds];
-        let view: *mut AnyObject = if let Some(cls) = AnyClass::get(c"NSGlassEffectView") {
-            let v: *mut AnyObject = msg_send![cls, alloc];
-            let v: *mut AnyObject = msg_send![v, initWithFrame: bounds];
-            let _: () = msg_send![v, setCornerRadius: CORNER_RADIUS];
-            v
-        } else {
-            let Some(cls) = AnyClass::get(c"NSVisualEffectView") else {
-                return;
-            };
-            let v: *mut AnyObject = msg_send![cls, alloc];
-            let v: *mut AnyObject = msg_send![v, initWithFrame: bounds];
-            let _: () = msg_send![v, setMaterial: 6isize]; // .popover
-            let _: () = msg_send![v, setBlendingMode: 0isize]; // .behindWindow
-            let _: () = msg_send![v, setState: 1isize]; // .active
-            let _: () = msg_send![v, setWantsLayer: true];
-            let layer: *mut AnyObject = msg_send![v, layer];
-            if !layer.is_null() {
-                let _: () = msg_send![layer, setCornerRadius: CORNER_RADIUS];
-                let _: () = msg_send![layer, setMasksToBounds: true];
-            }
-            v
-        };
-        let _: () = msg_send![view, setAutoresizingMask: 18usize]; // width + height
-        let below: isize = -1; // NSWindowBelow
-        let none: *mut AnyObject = std::ptr::null_mut();
-        let _: () = msg_send![content, addSubview: view, positioned: below, relativeTo: none];
-        let _: () = msg_send![ns_window, setHasShadow: true];
-        let _: () = msg_send![ns_window, invalidateShadow];
-    }
-}
-
-/// The page tells us its real height so the glass fits the content exactly.
-#[tauri::command]
-#[specta::specta]
-pub fn tray_popover_resize(app: AppHandle, height: f64) {
-    let Some(w) = app.get_webview_window(POPOVER_LABEL) else {
-        return;
-    };
-    let h = height.clamp(120.0, 600.0).round();
-    let _ = w.set_size(tauri::Size::Logical(tauri::LogicalSize {
-        width: POPOVER_WIDTH,
-        height: h,
-    }));
+/// `take_keys` is false only for silent test opens (`--show-menu-panel`), so
+/// they never take the keyboard from the app in front.
+pub fn toggle(app: &AppHandle, take_keys: bool) {
     #[cfg(target_os = "macos")]
-    if let Ok(ptr) = w.ns_window() {
-        use objc2::{msg_send, runtime::AnyObject};
-        // SAFETY: AppKit call on the window Tauri owns.
-        unsafe {
-            let _: () = msg_send![ptr as *mut AnyObject, invalidateShadow];
-        }
+    {
+        prepare(app);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || mac::toggle(&handle, take_keys));
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, take_keys);
+}
+
+/// Opens the panel if it is closed (never closes it).
+pub fn open(app: &AppHandle, take_keys: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        prepare(app);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if !mac::is_shown() {
+                mac::toggle(&handle, take_keys);
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, take_keys);
 }
 
 pub fn hide(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || mac::close(&handle));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// After the Dock setting changed: macOS may have moved focus while switching
+/// the app between Dock and menu bar only. Keep the open panel open and give
+/// it the keyboard back, so the switch stays where it was flipped.
+pub fn keep_open_after_policy_change(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || mac::refocus(&handle));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// The page tells us its real height so the panel fits the content exactly.
+#[tauri::command]
+#[specta::specta]
+pub fn tray_popover_resize(app: AppHandle, height: f64) {
+    let h = clamp_height(height);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.run_on_main_thread(move || mac::set_height(h));
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(w) = app.get_webview_window(POPOVER_LABEL) {
-        let _ = w.emit("popover-close", ());
-        let _ = w.hide();
+        let _ = w.set_size(tauri::Size::Logical(tauri::LogicalSize {
+            width: POPOVER_WIDTH,
+            height: h,
+        }));
+    }
+}
+
+/// CATransform3D, laid out as Core Animation expects (m11..m44 row by row).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform3D {
+    pub m: [f64; 16],
+}
+
+impl Transform3D {
+    pub const IDENTITY: Self = Self {
+        m: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+    };
+
+    /// Scale by `s` around the point (cx, cy): translate, scale, translate back.
+    pub fn scale_about(s: f64, cx: f64, cy: f64) -> Self {
+        let mut t = Self::IDENTITY;
+        t.m[0] = s;
+        t.m[5] = s;
+        t.m[12] = cx * (1.0 - s);
+        t.m[13] = cy * (1.0 - s);
+        t
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use objc2::encode::{Encode, Encoding};
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicPtr, Ordering};
+
+    const D: Encoding = Encoding::Double;
+    unsafe impl Encode for Transform3D {
+        const ENCODING: Encoding = Encoding::Struct("CATransform3D", &[D; 16]);
+    }
+
+    // Main-thread-only AppKit objects, kept alive for the app's lifetime.
+    static POPOVER: AtomicPtr<AnyObject> = AtomicPtr::new(null_mut());
+    static WEBVIEW: AtomicPtr<AnyObject> = AtomicPtr::new(null_mut());
+    static MONITOR: AtomicPtr<AnyObject> = AtomicPtr::new(null_mut());
+    static BUTTON: AtomicPtr<AnyObject> = AtomicPtr::new(null_mut());
+
+    const NS_RECT_EDGE_MIN_Y: usize = 1;
+    const BEHAVIOR_APPLICATION_DEFINED: isize = 0;
+    const STYLE_NONACTIVATING_PANEL: usize = 1 << 7;
+    const MASK_LEFT_DOWN: u64 = 1 << 1;
+    const MASK_RIGHT_DOWN: u64 = 1 << 3;
+    const AUTORESIZE_WIDTH_HEIGHT: usize = 18;
+
+    fn cls(name: &std::ffi::CStr) -> Option<&'static AnyClass> {
+        AnyClass::get(name)
+    }
+
+    /// Moves the page's web view out of its hidden window into a new NSPopover.
+    pub fn adopt(app: &AppHandle, window: &tauri::WebviewWindow) {
+        let handle = app.clone();
+        let res = window.with_webview(move |wv| {
+            let webview = wv.inner() as *mut AnyObject;
+            // SAFETY: AppKit calls on the main thread (with_webview runs there)
+            // with objects that stay alive for the app's lifetime.
+            unsafe { build(webview) };
+            let _ = handle.emit_to(POPOVER_LABEL, "popover-ready", ());
+        });
+        if let Err(e) = res {
+            log::error!("Menu bar popover: cannot reach the web view: {e}");
+        }
+    }
+
+    unsafe fn build(webview: *mut AnyObject) {
+        if webview.is_null() || !POPOVER.load(Ordering::Acquire).is_null() {
+            return;
+        }
+        let (Some(pop_cls), Some(vc_cls), Some(view_cls)) =
+            (cls(c"NSPopover"), cls(c"NSViewController"), cls(c"NSView"))
+        else {
+            return;
+        };
+        let size = NSSize::new(POPOVER_WIDTH, POPOVER_HEIGHT);
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), size);
+        let container: *mut AnyObject = msg_send![view_cls, alloc];
+        let container: *mut AnyObject = msg_send![container, initWithFrame: frame];
+        let _: () = msg_send![webview, removeFromSuperview];
+        let _: () = msg_send![webview, setFrame: frame];
+        let _: () = msg_send![webview, setAutoresizingMask: AUTORESIZE_WIDTH_HEIGHT];
+        let _: () = msg_send![container, addSubview: webview];
+        let vc: *mut AnyObject = msg_send![vc_cls, alloc];
+        let vc: *mut AnyObject = msg_send![vc, init];
+        let _: () = msg_send![vc, setView: container];
+        let _: () = msg_send![vc, setPreferredContentSize: size];
+        let pop: *mut AnyObject = msg_send![pop_cls, alloc];
+        let pop: *mut AnyObject = msg_send![pop, init];
+        let _: () = msg_send![pop, setContentViewController: vc];
+        let _: () = msg_send![pop, setContentSize: size];
+        let _: () = msg_send![pop, setBehavior: BEHAVIOR_APPLICATION_DEFINED];
+        let _: () = msg_send![pop, setAnimates: true];
+        WEBVIEW.store(webview, Ordering::Release);
+        POPOVER.store(pop, Ordering::Release);
+    }
+
+    pub fn is_shown() -> bool {
+        let pop = POPOVER.load(Ordering::Acquire);
+        // SAFETY: main thread, live object.
+        !pop.is_null() && unsafe { msg_send![pop, isShown] }
+    }
+
+    /// The menu bar button of murmur's status item.
+    fn status_button(app: &AppHandle) -> *mut AnyObject {
+        let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() else {
+            return null_mut();
+        };
+        let ptr = tray
+            .with_inner_tray_icon(|inner| {
+                let Some(item) = inner.ns_status_item() else {
+                    return 0usize;
+                };
+                let item = objc2::rc::Retained::as_ptr(&item) as *mut AnyObject;
+                // SAFETY: main thread (with_inner_tray_icon runs there).
+                let button: *mut AnyObject = unsafe { msg_send![item, button] };
+                button as usize
+            })
+            .unwrap_or(0);
+        ptr as *mut AnyObject
+    }
+
+    pub fn toggle(app: &AppHandle, take_keys: bool) {
+        if is_shown() {
+            close(app);
+            return;
+        }
+        let pop = POPOVER.load(Ordering::Acquire);
+        let button = status_button(app);
+        if pop.is_null() || button.is_null() {
+            log::warn!("Menu bar popover not ready (popover or icon missing)");
+            return;
+        }
+        BUTTON.store(button, Ordering::Release);
+        // SAFETY: main thread; popover, button and web view are live.
+        unsafe {
+            bounce(button);
+            let bounds: NSRect = msg_send![button, bounds];
+            let _: () = msg_send![pop, showRelativeToRect: bounds, ofView: button, preferredEdge: NS_RECT_EDGE_MIN_Y];
+            let _: () = msg_send![button, highlight: true];
+            let _ = app.emit_to(POPOVER_LABEL, "popover-open", ());
+            if take_keys {
+                take_keyboard();
+            }
+            start_click_monitor(app);
+        }
+    }
+
+    /// Lets the panel take key presses (Esc, typing) without activating the
+    /// app, so the menu bar and the app in front stay as they were.
+    unsafe fn take_keyboard() {
+        let webview = WEBVIEW.load(Ordering::Acquire);
+        if webview.is_null() {
+            return;
+        }
+        let window: *mut AnyObject = msg_send![webview, window];
+        if window.is_null() {
+            return;
+        }
+        let mask: usize = msg_send![window, styleMask];
+        if mask & STYLE_NONACTIVATING_PANEL == 0 {
+            let _: () = msg_send![window, setStyleMask: mask | STYLE_NONACTIVATING_PANEL];
+        }
+        let _: () = msg_send![window, makeKeyWindow];
+        let _: Bool = msg_send![window, makeFirstResponder: webview];
+    }
+
+    /// Closes the panel on any click in another app (like Ludus).
+    unsafe fn start_click_monitor(app: &AppHandle) {
+        if !MONITOR.load(Ordering::Acquire).is_null() {
+            return;
+        }
+        let Some(event_cls) = cls(c"NSEvent") else {
+            return;
+        };
+        let handle = app.clone();
+        let block = block2::RcBlock::new(move |_event: *mut AnyObject| {
+            close(&handle);
+        });
+        let monitor: *mut AnyObject = msg_send![
+            event_cls,
+            addGlobalMonitorForEventsMatchingMask: MASK_LEFT_DOWN | MASK_RIGHT_DOWN,
+            handler: &*block
+        ];
+        if let Some(kept) = objc2::rc::Retained::retain(monitor) {
+            MONITOR.store(objc2::rc::Retained::into_raw(kept), Ordering::Release);
+        }
+    }
+
+    unsafe fn stop_click_monitor() {
+        let monitor = MONITOR.swap(null_mut(), Ordering::AcqRel);
+        if monitor.is_null() {
+            return;
+        }
+        if let Some(event_cls) = cls(c"NSEvent") {
+            let _: () = msg_send![event_cls, removeMonitor: monitor];
+        }
+        drop(objc2::rc::Retained::from_raw(monitor));
+    }
+
+    pub fn close(app: &AppHandle) {
+        // SAFETY: main thread; objects live for the app's lifetime.
+        unsafe {
+            stop_click_monitor();
+            let button = BUTTON.load(Ordering::Acquire);
+            if !button.is_null() {
+                let _: () = msg_send![button, highlight: false];
+            }
+            if is_shown() {
+                let pop = POPOVER.load(Ordering::Acquire);
+                let nil: *mut AnyObject = null_mut();
+                let _: () = msg_send![pop, performClose: nil];
+                let _ = app.emit_to(POPOVER_LABEL, "popover-close", ());
+            }
+        }
+    }
+
+    pub fn refocus(app: &AppHandle) {
+        if !is_shown() {
+            return;
+        }
+        // SAFETY: main thread; live objects.
+        unsafe {
+            let button = BUTTON.load(Ordering::Acquire);
+            if !button.is_null() {
+                let _: () = msg_send![button, highlight: true];
+            }
+            take_keyboard();
+            start_click_monitor(app);
+        }
+    }
+
+    pub fn set_height(h: f64) {
+        let pop = POPOVER.load(Ordering::Acquire);
+        if pop.is_null() {
+            return;
+        }
+        let size = NSSize::new(POPOVER_WIDTH, h);
+        // SAFETY: main thread; live popover.
+        unsafe {
+            let vc: *mut AnyObject = msg_send![pop, contentViewController];
+            if !vc.is_null() {
+                let _: () = msg_send![vc, setPreferredContentSize: size];
+            }
+            let _: () = msg_send![pop, setContentSize: size];
+        }
+    }
+
+    /// Small spring bounce of the menu bar icon, skipped with Reduce Motion.
+    unsafe fn bounce(button: *mut AnyObject) {
+        if reduce_motion() {
+            return;
+        }
+        let (Some(anim_cls), Some(value_cls)) = (cls(c"CASpringAnimation"), cls(c"NSValue")) else {
+            return;
+        };
+        let _: () = msg_send![button, setWantsLayer: true];
+        let layer: *mut AnyObject = msg_send![button, layer];
+        if layer.is_null() {
+            return;
+        }
+        let b: NSRect = msg_send![button, bounds];
+        let from = Transform3D::scale_about(
+            BOUNCE_SCALE,
+            b.origin.x + b.size.width / 2.0,
+            b.origin.y + b.size.height / 2.0,
+        );
+        let key = NSString::from_str("transform");
+        let anim: *mut AnyObject = msg_send![anim_cls, animationWithKeyPath: &*key];
+        if anim.is_null() {
+            return;
+        }
+        let from_v: *mut AnyObject = msg_send![value_cls, valueWithCATransform3D: from];
+        let to_v: *mut AnyObject =
+            msg_send![value_cls, valueWithCATransform3D: Transform3D::IDENTITY];
+        let _: () = msg_send![anim, setFromValue: from_v];
+        let _: () = msg_send![anim, setToValue: to_v];
+        let _: () = msg_send![anim, setMass: 1.0f64];
+        let _: () = msg_send![anim, setStiffness: BOUNCE_STIFFNESS];
+        let _: () = msg_send![anim, setDamping: BOUNCE_DAMPING];
+        let settle: f64 = msg_send![anim, settlingDuration];
+        let _: () = msg_send![anim, setDuration: settle];
+        let name = NSString::from_str("bounce");
+        let _: () = msg_send![layer, addAnimation: anim, forKey: &*name];
+    }
+
+    unsafe fn reduce_motion() -> bool {
+        let Some(ws_cls) = cls(c"NSWorkspace") else {
+            return false;
+        };
+        let ws: *mut AnyObject = msg_send![ws_cls, sharedWorkspace];
+        !ws.is_null() && msg_send![ws, accessibilityDisplayShouldReduceMotion]
     }
 }
 
@@ -308,18 +548,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn arrow_sits_under_the_icon() {
-        let (x, y) = popover_origin(1000.0, 0.0, 24.0, 24.0, 0.0, 1440.0);
-        assert_eq!(x, 1012.0 - POPOVER_WIDTH / 2.0);
-        assert_eq!(y, 24.0 + ICON_GAP);
-        assert_eq!(arrow_offset(1000.0, 24.0, x), POPOVER_WIDTH / 2.0);
+    fn bounce_scales_around_the_icon_centre() {
+        let t = Transform3D::scale_about(BOUNCE_SCALE, 12.0, 11.0);
+        // The centre stays put: (12, 11) maps to itself.
+        let x = 12.0 * t.m[0] + t.m[12];
+        let y = 11.0 * t.m[5] + t.m[13];
+        assert!((x - 12.0).abs() < 1e-9 && (y - 11.0).abs() < 1e-9);
+        assert_eq!(
+            Transform3D::scale_about(1.0, 5.0, 5.0),
+            Transform3D::IDENTITY
+        );
     }
 
     #[test]
-    fn panel_stays_on_screen_near_the_right_edge() {
-        let (x, _) = popover_origin(1420.0, 0.0, 20.0, 24.0, 0.0, 1440.0);
-        assert!(x + POPOVER_WIDTH <= 1440.0);
-        let arrow = arrow_offset(1420.0, 20.0, x);
-        assert!(arrow > POPOVER_WIDTH / 2.0 && arrow <= POPOVER_WIDTH - 18.0);
+    fn panel_height_is_clamped() {
+        assert_eq!(clamp_height(50.0), 120.0);
+        assert_eq!(clamp_height(330.4), 330.0);
+        assert_eq!(clamp_height(9000.0), 600.0);
     }
 }

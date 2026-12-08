@@ -30,6 +30,15 @@ pub struct CliArgs {
     #[arg(long)]
     pub preview_prompt_chip: bool,
 
+    /// Open the menu bar dropdown without taking the keyboard, for silent
+    /// screenshots (sent to running instance)
+    #[arg(long)]
+    pub show_menu_panel: bool,
+
+    /// Close the menu bar dropdown (sent to running instance)
+    #[arg(long)]
+    pub hide_menu_panel: bool,
+
     /// Cancel the current operation (sent to running instance)
     #[arg(long)]
     pub cancel: bool,
@@ -67,6 +76,17 @@ pub struct CliArgs {
     /// Repeat the transcription N times (best_ms reports the fastest run).
     #[arg(long, value_name = "N")]
     pub repeat: Option<usize>,
+
+    /// With --transcribe-file: feed the WAV through the live (while-recording)
+    /// decode at N times real time, as the app does while someone talks, then
+    /// time what is left after "stop". Skips the batch run.
+    #[arg(long, value_name = "N")]
+    pub live_speed: Option<f64>,
+
+    /// With --transcribe-file: also turn the text into a prompt ("Turn into a
+    /// prompt", the online AI then the on-device model) and time it.
+    #[arg(long)]
+    pub prompt: bool,
 
     /// Emit --transcribe-file results as JSON.
     #[arg(long)]

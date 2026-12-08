@@ -1,6 +1,6 @@
 [package]
 name = "murmur"
-version = "0.12.11"
+version = "0.12.12"
 description = "murmur"
 authors = ["cjpais"]
 edition = "2021"
@@ -164,6 +164,8 @@ tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-app-kit = "0.3"
+# Click monitor that closes the menu bar popover (already in the tree via tray-icon).
+block2 = "0.6"
 objc2-service-management = "0.3.2"
 # Encodes the accent-tinted Dock icon (already in the tree via tray-icon/image).
 png = "0.18"

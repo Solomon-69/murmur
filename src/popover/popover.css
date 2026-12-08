@@ -6,6 +6,7 @@
   --pv-accent: #34c759;
   --pv-off: rgba(120, 120, 128, 0.32);
   --pv-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --pv-spring-soft: cubic-bezier(0.22, 1.25, 0.36, 1);
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -29,15 +30,26 @@ body {
   user-select: none;
   -webkit-user-select: none;
 }
-/* The glass itself is native (NSGlassEffectView behind this transparent page),
-   so the page draws no background, border or shadow of its own. */
+html,
+body {
+  margin: 0;
+  background: transparent;
+}
+/* The panel, its arrow and its shadow are a native NSPopover behind this
+   transparent page, so the page draws no background, border or shadow. The
+   content springs in after the popover's own open animation starts. */
 .pv-stage {
   width: 288px;
   opacity: 0;
-  transition: opacity 120ms ease-out;
+  transform: translateY(-4px) scale(0.98);
+  transform-origin: 50% 0;
+  transition:
+    opacity 140ms ease-out,
+    transform 420ms var(--pv-spring-soft);
 }
 .pv-stage.open {
   opacity: 1;
+  transform: none;
 }
 .pv-panel {
   padding: 6px;
@@ -106,8 +118,10 @@ body {
 .pv-row:active {
   transform: scale(0.97);
 }
-.pv-row:focus {
+.pv-row:focus,
+.pv-row:focus-visible {
   outline: none;
+  box-shadow: none;
 }
 .pv-row kbd {
   font:
@@ -146,7 +160,8 @@ body {
   transform: translateX(14px);
 }
 @media (prefers-reduced-motion: reduce) {
-  .pv-knob {
+  .pv-knob,
+  .pv-stage {
     transition: none;
   }
 }

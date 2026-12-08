@@ -944,6 +944,29 @@ fn mark_overlay_shown() {
     OVERLAY_LAST_SHOW_SECS.store(now_secs(), Ordering::SeqCst);
 }
 
+/// Length of the current session's recording, in seconds.
+static SESSION_AUDIO_SECS: AtomicU64 = AtomicU64::new(0);
+
+/// Records how long this session's recording was and restarts the watchdog's
+/// clock: transcription and prompting start now.
+pub fn set_session_audio_secs(secs: u64) {
+    SESSION_AUDIO_SECS.store(secs, Ordering::SeqCst);
+    mark_overlay_shown();
+}
+
+/// A new working phase (such as the prompt rewrite) started: restart the
+/// watchdog's clock so the phase gets its full time.
+pub fn mark_session_activity() {
+    mark_overlay_shown();
+}
+
+/// How long a session may sit in a working state before the watchdog treats it
+/// as stuck: the base limit plus half the recording's length (a 10 minute
+/// dictation gets 7 minutes).
+pub fn stuck_limit_secs(audio_secs: u64) -> u64 {
+    WATCHDOG_STUCK_SECS + audio_secs / 2
+}
+
 /// What the watchdog should do with a visible overlay.
 #[derive(Debug, PartialEq, Eq)]
 pub enum WatchdogAction {
@@ -968,7 +991,7 @@ pub fn watchdog_decision(
         }
         return WatchdogAction::Nothing;
     }
-    if idle_secs >= WATCHDOG_STUCK_SECS {
+    if idle_secs >= stuck_limit_secs(SESSION_AUDIO_SECS.load(Ordering::SeqCst)) {
         return WatchdogAction::ForceCancel;
     }
     WatchdogAction::Nothing

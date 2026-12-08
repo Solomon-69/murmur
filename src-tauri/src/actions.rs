@@ -743,6 +743,13 @@ impl ShortcutAction for TranscribeAction {
                     stop_recording_time.elapsed(),
                     samples.len()
                 );
+                // A long recording takes longer to finish: the stuck-bubble
+                // watchdog waits in proportion, so it never cancels a long
+                // dictation that is still being transcribed or prompted.
+                crate::overlay::set_session_audio_secs(
+                    samples.len() as u64
+                        / crate::audio_toolkit::constants::WHISPER_SAMPLE_RATE as u64,
+                );
 
                 if rm.was_cancelled_since(cancel_generation) {
                     debug!("Transcription operation cancelled after recording stop");

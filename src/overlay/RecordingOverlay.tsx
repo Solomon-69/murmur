@@ -72,10 +72,12 @@ const SLOW_MODEL_LOAD_MS = 2000;
 const OVERLAY_FADE_MS = 300;
 
 // Hard limits, so the bar can never stay on "Prompting" or "Transcribing":
-// the longest prompt rewrite (22 s, prompt_chip.rs) plus a margin, and a
-// generous cap for transcribing very long recordings.
-const MAX_PROMPTING_MS = 27_000;
-const MAX_WORKING_MS = 90_000;
+// the longest prompt rewrite (online AI up to 40 s, then the on-device model
+// up to 60 s, prompt_chip.rs) plus a margin, and a generous cap for
+// transcribing very long recordings (a 10 minute dictation must never lose
+// its bar while it is still being worked on).
+const MAX_PROMPTING_MS = 105_000;
+const MAX_WORKING_MS = 300_000;
 
 // 13px padding on each side, the 16px badge and its 7px gap.
 const NOTICE_PILL_CHROME = 49;

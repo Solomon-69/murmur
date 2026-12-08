@@ -1586,6 +1586,9 @@ pub fn change_show_tray_icon_setting(app: AppHandle, enabled: bool) -> Result<()
     Ok(())
 }
 
+/// Time for the dropdown's switch to finish its spring before the Dock changes.
+const DOCK_SWITCH_DELAY_MS: u64 = 350;
+
 #[tauri::command]
 #[specta::specta]
 pub fn change_show_in_dock_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
@@ -1593,8 +1596,17 @@ pub fn change_show_in_dock_setting(app: AppHandle, enabled: bool) -> Result<(), 
     settings.show_in_dock = enabled;
     settings::write_settings(&app, settings);
 
-    // Apply right away.
-    crate::apply_dock_policy(&app);
+    // Switch the Dock icon once the dropdown's switch has finished sliding, so
+    // the change never interrupts its animation, then keep the dropdown open
+    // (macOS can move focus while an app joins or leaves the Dock).
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(DOCK_SWITCH_DELAY_MS));
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::apply_dock_policy(&handle);
+            crate::tray_popover::keep_open_after_policy_change(&handle);
+        });
+    });
 
     Ok(())
 }

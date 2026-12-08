@@ -434,13 +434,14 @@ fn initialize_core_logic(app_handle: &AppHandle) {
             .show_menu_on_left_click(false)
             .on_tray_icon_event(|tray, event| {
                 use tauri::tray::{MouseButtonState, TrayIconEvent};
+                // Opens on release, like a native menu bar item, so macOS
+                // keeps the pill lit under the icon while the panel is open.
                 if let TrayIconEvent::Click {
-                    rect,
-                    button_state: MouseButtonState::Down,
+                    button_state: MouseButtonState::Up,
                     ..
                 } = event
                 {
-                    tray_popover::toggle(tray.app_handle(), rect);
+                    tray_popover::toggle(tray.app_handle(), true);
                 }
             });
     }
@@ -454,6 +455,9 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         .build(app_handle)
         .unwrap();
     app_handle.manage(tray);
+    // The dropdown page loads now, so the first click opens it instantly.
+    #[cfg(target_os = "macos")]
+    tray_popover::prepare(app_handle);
 
     // Initialize tray menu with idle state
     tray::update_tray_menu(app_handle);
@@ -686,7 +690,11 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
     let load_ms = load_start.elapsed().as_millis() as u64;
     let bound_backend = tm.current_backend();
 
-    let runs = args.repeat.unwrap_or(1).max(1);
+    let runs = if args.live_speed.is_some() {
+        0
+    } else {
+        args.repeat.unwrap_or(1).max(1)
+    };
     let mut times_ms: Vec<u64> = Vec::new();
     let mut text = String::new();
     for i in 0..runs {
@@ -709,6 +717,44 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
         }
         times_ms.push(t.elapsed().as_millis() as u64);
     }
+    // Live decode simulation: what the app does while someone talks.
+    let mut after_stop_ms: Option<u64> = None;
+    if let Some(speed) = args.live_speed {
+        let speed = speed.clamp(0.5, 100.0);
+        tm.start_stream();
+        let router = tm.stream_router();
+        const FRAME: usize = 1600; // 100 ms of audio
+        let frame_time = std::time::Duration::from_secs_f64(0.1 / speed);
+        let feed_start = Instant::now();
+        for (i, frame) in samples.chunks(FRAME).enumerate() {
+            router.feed(frame);
+            let due = frame_time * (i as u32 + 1);
+            if let Some(wait) = due.checked_sub(feed_start.elapsed()) {
+                std::thread::sleep(wait);
+            }
+        }
+        let t = Instant::now();
+        match tm.transcribe_recording(samples.clone()) {
+            Ok(out) => text = out.text,
+            Err(e) => {
+                eprintln!("error: live transcribe failed: {}", e);
+                return 1;
+            }
+        }
+        let ms = t.elapsed().as_millis() as u64;
+        after_stop_ms = Some(ms);
+        times_ms.push(ms);
+    }
+    let mut prompt_ms: Option<u64> = None;
+    let mut prompt_ok = false;
+    let mut prompt_text = String::new();
+    if args.prompt {
+        let s = get_settings(app);
+        let t = Instant::now();
+        prompt_text = crate::prompt_chip::make_prompt_fast(&s, &text);
+        prompt_ms = Some(t.elapsed().as_millis() as u64);
+        prompt_ok = crate::prompt_format::has_prompt_format(&prompt_text);
+    }
     let best_ms = times_ms.iter().copied().min().unwrap_or(0);
     let rtf = if best_ms > 0 {
         audio_secs / (best_ms as f64 / 1000.0)
@@ -728,6 +774,11 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
                 "transcribe_ms": times_ms,
                 "best_ms": best_ms,
                 "rtf": rtf,
+                "after_stop_ms": after_stop_ms,
+                "prompt_ms": prompt_ms,
+                "prompt_ok": prompt_ok,
+                "prompt_chars": prompt_text.len(),
+                "prompt_head": prompt_text.chars().take(160).collect::<String>(),
                 "text": text,
             })
         );
@@ -1019,6 +1070,11 @@ pub fn run(cli_args: CliArgs) {
                 signal_handle::send_transcription_input(app, "transcribe_with_post_process", "CLI");
             } else if args.iter().any(|a| a == "--preview-overlay") {
                 crate::overlay::preview_overlay(app);
+            } else if args.iter().any(|a| a == "--show-menu-panel") {
+                // Test open: never takes the keyboard from the app in front.
+                tray_popover::open(app, false);
+            } else if args.iter().any(|a| a == "--hide-menu-panel") {
+                tray_popover::hide(app);
             } else if args.iter().any(|a| a == "--preview-prompt-chip") {
                 crate::prompt_chip::preview(app);
             } else if args.iter().any(|a| a == "--cancel") {

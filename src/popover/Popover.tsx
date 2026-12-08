@@ -40,6 +40,7 @@ function SmoothSwitch(props: {
       role="switch"
       aria-checked={props.on}
       className={`pv-row pv-switch-row`}
+      onMouseDown={(e) => e.preventDefault()}
       onClick={() => props.onChange(!props.on)}
     >
       <span>{props.label}</span>
@@ -57,11 +58,15 @@ export default function Popover() {
   const panelRef = useRef<HTMLDivElement>(null);
   const [update, setUpdate] = useState<string>("");
 
+  // While a Dock change is being saved, the switch keeps the side it was
+  // flipped to: a refresh never moves it back.
+  const dockPending = useRef(0);
+
   const refresh = useCallback(async () => {
     try {
       const s = await invoke<PopoverState>("tray_popover_state");
       setState(s);
-      setDock(s.show_in_dock);
+      if (dockPending.current === 0) setDock(s.show_in_dock);
     } catch {
       // Keep the last state.
     }
@@ -90,9 +95,15 @@ export default function Popover() {
 
   const toggleDock = (on: boolean) => {
     setDock(on); // flip now; the setting follows
-    invoke("change_show_in_dock_setting", { enabled: on }).catch(() =>
-      setDock(!on),
-    );
+    dockPending.current += 1;
+    invoke("change_show_in_dock_setting", { enabled: on })
+      .catch(() => setDock(!on))
+      .finally(() => {
+        // The Dock switches about 350 ms later; keep the switch untouched until then.
+        window.setTimeout(() => {
+          dockPending.current = Math.max(0, dockPending.current - 1);
+        }, 600);
+      });
   };
 
   const updateApp = async () => {
